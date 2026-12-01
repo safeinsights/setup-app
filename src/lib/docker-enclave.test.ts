@@ -538,5 +538,62 @@ describe('DockerEnclave', () => {
                 message: 'Container 1234567890 exited with code unknown',
             })
         })
+
+        describe('containers Docker refused to start', () => {
+            const createdContainer = { ...failedContainer, State: 'created', Status: 'Created' }
+            const refusedStart = {
+                ...detailedContainerStatus,
+                State: {
+                    ...detailedContainerStatus.State,
+                    Status: 'created',
+                    Dead: false,
+                    ExitCode: 127,
+                    Error: 'exec: /does-not-exist: stat /does-not-exist: no such file or directory',
+                },
+            }
+
+            it('also looks at created containers', async () => {
+                await new DockerEnclave().checkForErroredJobs()
+
+                expect(docker.filterContainers).toHaveBeenCalledWith(expect.anything(), expect.anything(), [
+                    'exited',
+                    'created',
+                ])
+            })
+
+            it('reports and removes a created container that holds a start failure', async () => {
+                vi.mocked(docker.filterContainers).mockReturnValue([createdContainer])
+                vi.mocked(api.dockerApiCall)
+                    .mockReset()
+                    .mockResolvedValueOnce([createdContainer])
+                    .mockResolvedValueOnce(refusedStart)
+                vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-PROVISIONING' })
+
+                await new DockerEnclave().checkForErroredJobs()
+
+                expect(api.toaUpdateJobStatus).toHaveBeenCalledWith('1234567890', {
+                    status: 'JOB-ERRORED',
+                    message:
+                        'Container 1234567890 exited with code 127: exec: /does-not-exist: stat /does-not-exist: no such file or directory',
+                })
+                expect(api.dockerApiCall).toHaveBeenCalledWith('DELETE', 'containers/1234567890')
+            })
+
+            it('leaves a freshly created container that has not failed alone', async () => {
+                vi.mocked(docker.filterContainers).mockReturnValue([createdContainer])
+                vi.mocked(api.dockerApiCall)
+                    .mockReset()
+                    .mockResolvedValueOnce([createdContainer])
+                    .mockResolvedValueOnce({
+                        ...refusedStart,
+                        State: { ...refusedStart.State, ExitCode: 0, Error: '' },
+                    })
+
+                await new DockerEnclave().checkForErroredJobs()
+
+                expect(api.toaUpdateJobStatus).not.toHaveBeenCalled()
+                expect(api.dockerApiCall).not.toHaveBeenCalledWith('DELETE', 'containers/1234567890')
+            })
+        })
     })
 })

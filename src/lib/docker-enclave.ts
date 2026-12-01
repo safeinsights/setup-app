@@ -129,7 +129,8 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
                 component: CONTAINER_TYPES.RESEARCH_CONTAINER,
                 'managed-by': CONTAINER_TYPES.SETUP_APP,
             },
-            ['exited'],
+            // Docker leaves a container it refused to start (bad entrypoint, unknown user...) as 'created'
+            ['exited', 'created'],
         )
         for (const container of exitedContainers) {
             try {
@@ -137,9 +138,10 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
                     'GET',
                     `containers/${container.Id}/json`,
                 )) as DockerApiContainerResponse
-                /* v8 ignore start */
-                if (containerExitResult?.State?.ExitCode !== 0) {
-                    /* v8 ignore stop */
+                const state = containerExitResult.State
+                const failed =
+                    container.State === 'created' ? !!state.Error || state.ExitCode !== 0 : state.ExitCode !== 0
+                if (failed) {
                     const jobId = container.Labels?.instance.toString()
 
                     // Report once. Without this the same failure is re-sent every cycle, and the logs
