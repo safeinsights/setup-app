@@ -1,0 +1,14 @@
+name: Jira ready PR
+
+on:
+    pull_request:
+        types: [opened, reopened, ready_for_review, edited]
+
+permissions: {}
+
+jobs:
+    jira:
+        uses: safeinsights/ci-workflows/.github/workflows/jira-ready-pr.yaml@c6f6c2b8c28456bc0d59b8292de3ed6e10529dea # v4.2.1
+        secrets:
+            JIRA_READY_PR_WEBHOOK_URL: ${{ secrets.JIRA_READY_PR_WEBHOOK_URL }}
+            JIRA_READY_PR_WEBHOOK_SECRET: ${{ secrets.JIRA_READY_PR_WEBHOOK_SECRET }}
