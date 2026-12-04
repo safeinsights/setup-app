@@ -80,6 +80,17 @@ export class KubernetesApiError extends Error {
     }
 }
 
+// Docker answers a failed call with a body like {"message": "No such container: ..."}
+export class DockerApiError extends Error {
+    constructor(
+        readonly statusCode: number,
+        message: string,
+    ) {
+        super(message)
+        this.name = 'DockerApiError'
+    }
+}
+
 export type DockerApiResponse =
     | Error
     | DockerApiSuccessResponse

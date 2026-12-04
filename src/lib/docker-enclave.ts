@@ -10,11 +10,13 @@ import { Enclave, IEnclave } from './enclave'
 import {
     CONTAINER_TYPES,
     DockerApiContainerResponse,
+    DockerApiError,
     DockerApiContainersResponse,
     DockerApiResponse,
     ManagementAppGetReadyStudiesResponse,
     ManagementAppJob,
 } from './types'
+import { errorMessage } from './utils'
 
 class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnclave<DockerApiContainersResponse> {
     filterJobsInEnclave(
@@ -64,9 +66,8 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
         try {
             await dockerApiCall('DELETE', `containers/${id}`)
         } /* v8 ignore start */ catch (error: unknown) {
-            const err = error as Error & { cause: string }
             console.error(
-                `Error deleting container: [${id}]. Please check the logs for more details. Cause: ${JSON.stringify(err)}`,
+                `Error deleting container: [${id}]. Please check the logs for more details. Cause: ${errorMessage(error)}`,
             )
         } /* v8 ignore stop */
     }
@@ -76,8 +77,9 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
             const containers: DockerApiResponse = await dockerApiCall('GET', 'containers/json?all=true')
             return containers as DockerApiContainersResponse[]
         } catch (error: unknown) {
-            const err = error as Error & { cause: string }
-            console.error(`Error getting containers. Please check the logs for more details. Cause: ${err['cause']}`)
+            console.error(
+                `Error getting containers. Please check the logs for more details. Cause: ${errorMessage(error)}`,
+            )
         }
         return []
     }
@@ -114,7 +116,7 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
             }
             console.log(`Successfully deployed ${job.title} with run id ${job.jobId}`)
         } catch (error: unknown) {
-            const errMsg = `Docker API Call Error: Failed to deploy ${job.title} with run id ${job.jobId}. Cause: ${JSON.stringify(error)}`
+            const errMsg = `Docker API Call Error: Failed to deploy ${job.title} with run id ${job.jobId}. Cause: ${errorMessage(error)}`
             console.error(errMsg)
             throw new Error(errMsg, { cause: error })
         }
@@ -134,10 +136,21 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
         )
         for (const container of exitedContainers) {
             try {
-                const containerExitResult: DockerApiContainerResponse = (await dockerApiCall(
-                    'GET',
-                    `containers/${container.Id}/json`,
-                )) as DockerApiContainerResponse
+                let containerExitResult: DockerApiContainerResponse
+                try {
+                    containerExitResult = (await dockerApiCall(
+                        'GET',
+                        `containers/${container.Id}/json`,
+                    )) as DockerApiContainerResponse
+                } catch (error: unknown) {
+                    // The studies poll's cleanup runs on its own timer and removes successful containers,
+                    // so one listed above can be gone by now. A failed one is never removed there.
+                    if (error instanceof DockerApiError && error.statusCode === 404) {
+                        console.log(`Container ${container.Id} was already removed, skipping it`)
+                        continue
+                    }
+                    throw error
+                }
                 const state = containerExitResult.State
                 const failed =
                     container.State === 'created' ? !!state.Error || state.ExitCode !== 0 : state.ExitCode !== 0
@@ -165,13 +178,13 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
                     try {
                         await toaSendLogs(jobId, await dockerGetContainerLogs(container.Id))
                     } catch (error: unknown) {
-                        console.error(`Failed to send logs for job ${jobId}. Cause: ${error}`)
+                        console.error(`Failed to send logs for job ${jobId}. Cause: ${errorMessage(error)}`)
                     }
 
                     await this.removeContainer(container.Id)
                 }
             } catch (error: unknown) {
-                console.error(`Failed to process container ${container.Id}. Cause: ${error}`)
+                console.error(`Failed to process container ${container.Id}. Cause: ${errorMessage(error)}`)
             }
         }
     }

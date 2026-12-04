@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken'
 import { LogEntry } from './aws'
 import { getKubeAPIServiceAccountToken, getNamespace, initHTTPSTrustStore } from './kube'
 import {
+    DockerApiError,
     DockerApiResponse,
     KubernetesApiError,
     KubernetesApiResponse,
@@ -283,6 +284,20 @@ export const dockerGetContainerLogs = async (containerId: string): Promise<LogEn
     return parseTimestampedLogLines(demultiplexDockerLogStream(stream))
 }
 
+export const parseDockerResponse = (statusCode: number, data: string, ignoreResponse: boolean): DockerApiResponse => {
+    if (!data || ignoreResponse) return {}
+    let result: DockerApiResponse
+    try {
+        result = JSON.parse(data)
+    } catch {
+        throw new Error(`Failed to parse JSON from Docker API (status ${statusCode})`)
+    }
+    if (typeof result === 'object' && result !== null && 'message' in result) {
+        throw new DockerApiError(statusCode, String(result.message))
+    }
+    return result
+}
+
 export const dockerApiCall = async (
     method: string,
     path: string,
@@ -304,14 +319,9 @@ export const dockerApiCall = async (
 
             response.on('end', () => {
                 try {
-                    if (data && !ignoreResponse) {
-                        const result: DockerApiResponse = JSON.parse(data)
-                        if ('message' in result) reject(result)
-                        else resolve(result)
-                    }
-                    resolve({})
+                    resolve(parseDockerResponse(response.statusCode ?? 500, data, ignoreResponse))
                 } catch (error: unknown) {
-                    reject(new Error(`Failed to parse JSON: ${JSON.stringify(error)}`))
+                    reject(error)
                 }
             })
         })

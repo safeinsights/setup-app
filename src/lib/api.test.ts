@@ -4,13 +4,14 @@ import {
     demultiplexDockerLogStream,
     managementAppGetReadyStudiesRequest,
     managementAppGetJobStatus,
+    parseDockerResponse,
     parseK8sResponse,
     parseTimestampedLogLines,
     resolveDockerTransport,
     toaSendLogs,
     toaUpdateJobStatus,
 } from './api'
-import { KubernetesApiError } from './types'
+import { DockerApiError, KubernetesApiError } from './types'
 import jwt from 'jsonwebtoken'
 
 const READABLE_SOCKET = path.join(__dirname, '../../tests/docker/test.sock')
@@ -206,6 +207,34 @@ describe('resolveDockerTransport', () => {
             useTls: false,
             sendRegistryAuth: false,
         })
+    })
+})
+
+describe('parseDockerResponse', () => {
+    it("rejects an error reply with an Error that carries Docker's message and status", () => {
+        const parse = () => parseDockerResponse(404, '{"message":"No such container: 41ece305"}', false)
+
+        expect(parse).toThrow(DockerApiError)
+        expect(parse).toThrow('No such container: 41ece305')
+        try {
+            parse()
+        } catch (error) {
+            expect(String(error)).toBe('DockerApiError: No such container: 41ece305')
+            expect((error as DockerApiError).statusCode).toBe(404)
+        }
+    })
+
+    it('returns the parsed body of a successful reply', () => {
+        expect(parseDockerResponse(200, '[{"Id":"abc"}]', false)).toEqual([{ Id: 'abc' }])
+    })
+
+    it('returns an empty object for an empty or ignored body', () => {
+        expect(parseDockerResponse(204, '', false)).toEqual({})
+        expect(parseDockerResponse(200, '{"status":"Pulling"}', true)).toEqual({})
+    })
+
+    it('rejects a body that is not JSON', () => {
+        expect(() => parseDockerResponse(500, 'oops', false)).toThrow('Failed to parse JSON from Docker API')
     })
 })
 
