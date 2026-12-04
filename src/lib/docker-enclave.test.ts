@@ -5,6 +5,7 @@ import { DockerEnclave } from './docker-enclave'
 import {
     CONTAINER_TYPES,
     DockerApiContainerResponse,
+    DockerApiError,
     DockerApiContainersResponse,
     ManagementAppGetReadyStudiesResponse,
 } from './types'
@@ -367,9 +368,12 @@ describe('DockerEnclave', () => {
             researcherId: 'testresearcherid',
             toaEndpointWithJobId: 'http://example.com/job/123',
         }
-        const error = new Error('Docker API Call Error: Failed to deploy My Study with run id 123. Cause: {}')
-        vi.mocked(api.dockerApiCall).mockRejectedValueOnce(error)
-        await expect(enclave.launchStudy(job, job.toaEndpointWithJobId)).rejects.toThrow(error)
+        vi.mocked(api.dockerApiCall).mockRejectedValueOnce(
+            new DockerApiError(409, 'Conflict. The container name is in use'),
+        )
+        await expect(enclave.launchStudy(job, job.toaEndpointWithJobId)).rejects.toThrow(
+            'Docker API Call Error: Failed to deploy My Study with run id 123. Cause: Conflict. The container name is in use',
+        )
     })
 
     describe('checkForErroredJobs', () => {
@@ -537,6 +541,48 @@ describe('DockerEnclave', () => {
                 status: 'JOB-ERRORED',
                 message: 'Container 1234567890 exited with code unknown',
             })
+        })
+
+        it('skips quietly a container that cleanup removed after it was listed', async () => {
+            const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+            vi.mocked(api.dockerApiCall)
+                .mockReset()
+                .mockResolvedValueOnce([failedContainer])
+                .mockRejectedValueOnce(new DockerApiError(404, 'No such container: 1234567890'))
+
+            await new DockerEnclave().checkForErroredJobs()
+
+            expect(errorLog).not.toHaveBeenCalled()
+            expect(api.managementAppGetJobStatus).not.toHaveBeenCalled()
+            expect(api.toaUpdateJobStatus).not.toHaveBeenCalled()
+            expect(api.dockerApiCall).not.toHaveBeenCalledWith('DELETE', 'containers/1234567890')
+            errorLog.mockRestore()
+        })
+
+        it("logs Docker's message when inspecting a container fails otherwise", async () => {
+            const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+            vi.mocked(api.dockerApiCall)
+                .mockReset()
+                .mockResolvedValueOnce([failedContainer])
+                .mockRejectedValueOnce(new DockerApiError(500, 'server error'))
+
+            await new DockerEnclave().checkForErroredJobs()
+
+            expect(errorLog).toHaveBeenCalledWith('Failed to process container 1234567890. Cause: server error')
+            errorLog.mockRestore()
+        })
+
+        it("logs the error's message when sending the logs fails", async () => {
+            const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+            vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-RUNNING' })
+            vi.mocked(api.dockerGetContainerLogs).mockRejectedValue(new Error('Log request failed with 404'))
+
+            await new DockerEnclave().checkForErroredJobs()
+
+            expect(errorLog).toHaveBeenCalledWith(
+                'Failed to send logs for job 1234567890. Cause: Log request failed with 404',
+            )
+            errorLog.mockRestore()
         })
 
         describe('containers Docker refused to start', () => {

@@ -22,10 +22,11 @@ describe('docker', () => {
     })
 
     it('pullContainer: should throw an error if dockerApiCall throws', async () => {
-        const error = new Error('Docker API Call Error: Failed to pull container my-image. Cause: {}')
-        vi.spyOn(api, 'dockerApiCall').mockRejectedValueOnce(error)
+        vi.spyOn(api, 'dockerApiCall').mockRejectedValueOnce(new Error('connect ECONNREFUSED /var/run/docker.sock'))
 
-        await expect(pullContainer('my-image')).rejects.toThrow(error)
+        await expect(pullContainer('my-image')).rejects.toThrow(
+            'Docker API Call Error: Failed to pull container my-image. Cause: connect ECONNREFUSED /var/run/docker.sock',
+        )
     })
 
     it('createContainerObject: should return a container object with the correct properties', () => {

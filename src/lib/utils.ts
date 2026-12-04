@@ -58,6 +58,13 @@ export const ensureValueWithError = <T>(value: T | null | undefined, message?: s
     return value
 }
 
+// For logs: a template string prints a non-Error object as [object Object]
+export const errorMessage = (error: unknown): string => {
+    if (error instanceof Error) return error.message
+    if (typeof error === 'string') return error
+    return JSON.stringify(error)
+}
+
 // Connecting to a Unix socket needs write permission, not just read
 export const hasReadWritePermissions = (filePath: string): boolean => {
     try {
