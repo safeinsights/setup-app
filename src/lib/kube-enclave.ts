@@ -13,6 +13,32 @@ import {
     ManagementAppJob,
 } from './types'
 
+// Waiting reasons that won't clear without a new job. ErrImagePull is left out because the kubelet
+// retries it; a pull that keeps failing turns into ImagePullBackOff.
+const NEVER_STARTS_REASONS = [
+    'ImagePullBackOff',
+    'InvalidImageName',
+    'ErrImageNeverPull',
+    'CreateContainerConfigError',
+    'CreateContainerError',
+]
+
+// Only Kubernetes' reason is used. terminated.message is written by the research container, and
+// waiting.message can name registry hosts and credential errors.
+function findFailure(pod: KubernetesPod): { exitCode?: number; reasonSuffix: string } | undefined {
+    for (const { state } of pod.status?.containerStatuses ?? []) {
+        if ('terminated' in state && state['terminated'].exitCode !== 0) {
+            const { exitCode, reason } = state['terminated']
+            if (reason === 'OOMKilled') return { exitCode, reasonSuffix: ' (OOM killed)' }
+            return { exitCode, reasonSuffix: reason && reason !== 'Error' ? ` (${reason})` : '' }
+        }
+        if ('waiting' in state && NEVER_STARTS_REASONS.includes(state['waiting'].reason)) {
+            return { reasonSuffix: ` (${state['waiting'].reason})` }
+        }
+    }
+    return undefined
+}
+
 class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<KubernetesJob> {
     filterJobsInEnclave(
         bmaReadysResults: ManagementAppGetReadyStudiesResponse,
@@ -144,10 +170,8 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
             /* v8 ignore start */
             if (containers && containers.length > 0) {
                 for (const c of containers) {
-                    const failedStatus = c.status?.containerStatuses?.find(
-                        (d) => 'terminated' in d.state && d.state['terminated'].exitCode !== 0,
-                    )
-                    if (failedStatus) {
+                    const failure = findFailure(c)
+                    if (failure) {
                         /* v8 ignore stop */
                         try {
                             const jobId = c.metadata?.labels?.instance.toString()
@@ -161,16 +185,7 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
                                 continue
                             }
 
-                            // terminated.message is left out on purpose: the research container writes it,
-                            // so it would bypass log review on its way to the BMA.
-                            const { exitCode, reason } = failedStatus.state['terminated']
-                            let reasonSuffix = ''
-                            if (reason === 'OOMKilled') {
-                                reasonSuffix = ' (OOM killed)'
-                            } else if (reason && reason !== 'Error') {
-                                reasonSuffix = ` (${reason})`
-                            }
-                            const errorMsg = `Container ${c.metadata.name} exited with code ${exitCode ?? 'unknown'}${reasonSuffix}`
+                            const errorMsg = `Container ${c.metadata.name} exited with code ${failure.exitCode ?? 'unknown'}${failure.reasonSuffix}`
                             console.log(errorMsg)
                             await toaUpdateJobStatus(jobId, { status: 'JOB-ERRORED', message: errorMsg })
 

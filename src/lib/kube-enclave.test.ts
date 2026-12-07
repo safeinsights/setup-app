@@ -670,6 +670,82 @@ describe('KubernetesEnclave', () => {
             expect(api.toaSendLogs).not.toHaveBeenCalled()
         })
 
+        const podWithStates = (...states: object[]) =>
+            ({
+                metadata: {
+                    name: 'pod-1',
+                    namespace: 'ns',
+                    labels: { ...researchLabels, 'job-name': 'job-1' },
+                },
+                status: states.length
+                    ? { containerStatuses: states.map((state) => ({ ready: false, started: false, state })) }
+                    : {},
+            }) as unknown as KubernetesPod
+        const setUpPod = (enclave: KubernetesEnclave, pod: KubernetesPod) => {
+            vi.spyOn(enclave, 'getAllStudiesInEnclave').mockResolvedValue([job])
+            vi.mocked(api.k8sApiCall).mockResolvedValue({ items: [pod] })
+            vi.mocked(api.k8sGetPodLogs).mockResolvedValue(testLogs)
+        }
+        const pullFailure = { waiting: { reason: 'ImagePullBackOff', message: 'pull secret for registry.example' } }
+
+        it('reports a pod that cannot pull its image, without the waiting message, then deletes it', async () => {
+            const enclave = new KubernetesEnclave()
+            setUpPod(enclave, podWithStates(pullFailure))
+            vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-PROVISIONING' })
+
+            await enclave.checkForErroredJobs()
+
+            expect(api.toaUpdateJobStatus).toHaveBeenCalledWith('1234567890', {
+                status: 'JOB-ERRORED',
+                message: 'Container pod-1 exited with code unknown (ImagePullBackOff)',
+            })
+            expect(api.k8sApiCall).toHaveBeenCalledWith(undefined, 'pods/pod-1', 'DELETE')
+            expect(api.k8sApiCall).toHaveBeenCalledWith('batch', 'jobs/job-1', 'DELETE')
+        })
+
+        it.each([
+            { name: 'still creating', states: [{ waiting: { reason: 'ContainerCreating' } }] },
+            {
+                name: 'on a first pull failure the kubelet will retry',
+                states: [{ waiting: { reason: 'ErrImagePull' } }],
+            },
+            { name: 'running', states: [{ running: { startedAt: '2026-12-02T00:00:00Z' } }] },
+            { name: 'not yet reporting container statuses', states: [] },
+        ])('leaves a pod alone while it is $name', async ({ states }) => {
+            const enclave = new KubernetesEnclave()
+            setUpPod(enclave, podWithStates(...states))
+
+            await enclave.checkForErroredJobs()
+
+            expect(api.managementAppGetJobStatus).not.toHaveBeenCalled()
+            expect(api.toaUpdateJobStatus).not.toHaveBeenCalled()
+            expect(api.k8sApiCall).not.toHaveBeenCalledWith(undefined, 'pods/pod-1', 'DELETE')
+        })
+
+        it('finds a failed container after a healthy one in the same pod', async () => {
+            const enclave = new KubernetesEnclave()
+            setUpPod(enclave, podWithStates({ running: {} }, { waiting: { reason: 'InvalidImageName' } }))
+            vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-PROVISIONING' })
+
+            await enclave.checkForErroredJobs()
+
+            expect(api.toaUpdateJobStatus).toHaveBeenCalledWith('1234567890', {
+                status: 'JOB-ERRORED',
+                message: 'Container pod-1 exited with code unknown (InvalidImageName)',
+            })
+        })
+
+        it('deletes a pod that cannot start without re-reporting when the BMA already has the failure', async () => {
+            const enclave = new KubernetesEnclave()
+            setUpPod(enclave, podWithStates(pullFailure))
+            vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-ERRORED' })
+
+            await enclave.checkForErroredJobs()
+
+            expect(api.toaUpdateJobStatus).not.toHaveBeenCalled()
+            expect(api.k8sApiCall).toHaveBeenCalledWith('batch', 'jobs/job-1', 'DELETE')
+        })
+
         it('deletes without re-reporting when the BMA already has the failure', async () => {
             const enclave = new KubernetesEnclave()
             setUp(enclave, 1)
