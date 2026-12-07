@@ -45,10 +45,8 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
             ['exited'],
         )
         for (const container of successfulContainers) {
-            const containerExitResult = (await dockerApiCall(
-                'GET',
-                `containers/${container.Id}/json`,
-            )) as DockerApiContainerResponse
+            const containerExitResult = await this.inspectContainer(container.Id)
+            if (!containerExitResult) continue
             /* v8 ignore start */
             if (containerExitResult?.State?.ExitCode === 0) {
                 /* v8 ignore stop */
@@ -58,6 +56,20 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
                     `Container ${container.Id} did not exit successfully. It will be reported and removed during the errored jobs check.`,
                 )
             } /* v8 ignore stop */
+        }
+    }
+
+    // The studies poll's cleanup and the errored-job poll run on their own timers and each removes
+    // containers (successful ones and failed ones), so a container either of them listed can be gone by now.
+    private async inspectContainer(id: string): Promise<DockerApiContainerResponse | undefined> {
+        try {
+            return (await dockerApiCall('GET', `containers/${id}/json`)) as DockerApiContainerResponse
+        } catch (error: unknown) {
+            if (error instanceof DockerApiError && error.statusCode === 404) {
+                console.log(`Container ${id} was already removed, skipping it`)
+                return undefined
+            }
+            throw error
         }
     }
 
@@ -136,21 +148,8 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
         )
         for (const container of exitedContainers) {
             try {
-                let containerExitResult: DockerApiContainerResponse
-                try {
-                    containerExitResult = (await dockerApiCall(
-                        'GET',
-                        `containers/${container.Id}/json`,
-                    )) as DockerApiContainerResponse
-                } catch (error: unknown) {
-                    // The studies poll's cleanup runs on its own timer and removes successful containers,
-                    // so one listed above can be gone by now. A failed one is never removed there.
-                    if (error instanceof DockerApiError && error.statusCode === 404) {
-                        console.log(`Container ${container.Id} was already removed, skipping it`)
-                        continue
-                    }
-                    throw error
-                }
+                const containerExitResult = await this.inspectContainer(container.Id)
+                if (!containerExitResult) continue
                 const state = containerExitResult.State
                 const failed =
                     container.State === 'created' ? !!state.Error || state.ExitCode !== 0 : state.ExitCode !== 0

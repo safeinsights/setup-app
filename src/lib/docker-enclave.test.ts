@@ -154,6 +154,54 @@ describe('DockerEnclave', () => {
         expect(removeContainerSpy).toBeCalledWith('0987654321')
     })
 
+    describe('cleanup: a container that cannot be inspected', () => {
+        const exitedContainer = (id: string): DockerApiContainersResponse => ({
+            Id: id,
+            Image: 'test',
+            Names: [`research-container-${id}`],
+            ImageID: `sha256:${id}`,
+            Command: 'test/container',
+            Labels: {
+                instance: id,
+                component: CONTAINER_TYPES.RESEARCH_CONTAINER,
+                'managed-by': CONTAINER_TYPES.SETUP_APP,
+            },
+            State: 'exited',
+            Status: 'exited',
+        })
+        const containers = [exitedContainer('1234567890'), exitedContainer('0987654321')]
+
+        beforeEach(() => {
+            vi.mocked(docker.filterContainers).mockReturnValue(containers)
+        })
+
+        it('skips one the errored-job check removed after it was listed and cleans up the rest', async () => {
+            const enclave = new DockerEnclave()
+            vi.spyOn(enclave, 'getAllStudiesInEnclave').mockResolvedValue(containers)
+            const removeContainerSpy = vi.spyOn(enclave, 'removeContainer').mockImplementation(vi.fn())
+            vi.mocked(api.dockerApiCall)
+                .mockReset()
+                .mockRejectedValueOnce(new DockerApiError(404, 'No such container: 1234567890'))
+                .mockResolvedValueOnce({ Id: '0987654321', State: { ExitCode: 0 } } as DockerApiContainerResponse)
+
+            await enclave.cleanup()
+
+            expect(removeContainerSpy).toHaveBeenCalledTimes(1)
+            expect(removeContainerSpy).toHaveBeenCalledWith('0987654321')
+        })
+
+        it('still fails on any other inspect error', async () => {
+            const enclave = new DockerEnclave()
+            vi.spyOn(enclave, 'getAllStudiesInEnclave').mockResolvedValue(containers)
+            const removeContainerSpy = vi.spyOn(enclave, 'removeContainer').mockImplementation(vi.fn())
+            const error = new DockerApiError(500, 'server error')
+            vi.mocked(api.dockerApiCall).mockReset().mockRejectedValueOnce(error)
+
+            await expect(enclave.cleanup()).rejects.toBe(error)
+            expect(removeContainerSpy).not.toHaveBeenCalled()
+        })
+    })
+
     it('removeContainer: should call dockerApiCall with the correct arguments', async () => {
         const enclave = new DockerEnclave()
         const dockerApiCall = vi.mocked(api.dockerApiCall)
