@@ -5,6 +5,7 @@ import os from 'os'
 import path from 'path'
 import {
     ensureValueWithError,
+    errorMessage,
     filterManagementAppJobs,
     filterOrphanTaskDefinitions,
     hasReadWritePermissions,
@@ -200,5 +201,16 @@ describe('hasReadWritePermissions', () => {
         } finally {
             fs.unlinkSync(readOnly)
         }
+    })
+})
+
+describe('errorMessage', () => {
+    it('returns the message of an Error', () => {
+        expect(errorMessage(new Error('No such container: abc'))).toBe('No such container: abc')
+    })
+
+    it('serializes anything else instead of printing [object Object]', () => {
+        expect(errorMessage({ message: 'No such container: abc' })).toBe('{"message":"No such container: abc"}')
+        expect(errorMessage('plain')).toBe('plain')
     })
 })

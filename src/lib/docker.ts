@@ -1,6 +1,6 @@
 import { dockerApiCall } from './api'
 import { CONTAINER_TYPES, DockerApiContainersResponse, DockerApiResponse } from './types'
-import { sanitize } from './utils'
+import { errorMessage, sanitize } from './utils'
 
 async function pullContainer(imageLocation: string): Promise<DockerApiResponse> {
     const path = `images/create?fromImage=${imageLocation}`
@@ -8,7 +8,7 @@ async function pullContainer(imageLocation: string): Promise<DockerApiResponse> 
         console.log(`Docker => Pulling container from ${imageLocation}`)
         return await dockerApiCall('POST', path, undefined, true)
     } catch (error: unknown) {
-        const errMsg = `Docker API Call Error: Failed to pull container ${imageLocation}. Cause: ${JSON.stringify(error)}`
+        const errMsg = `Docker API Call Error: Failed to pull container ${imageLocation}. Cause: ${errorMessage(error)}`
         console.error(errMsg)
         throw new Error(errMsg, { cause: error })
     }
