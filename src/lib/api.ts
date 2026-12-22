@@ -12,6 +12,11 @@ import {
     isManagementAppGetReadyStudiesResponse,
 } from './types'
 import { hasReadWritePermissions } from './utils'
+import { FusionJobSchema } from './fusion-schemas'
+import { fusionEnabled } from './fusion-plan'
+
+// A running fusion leg depends on this poller, so the ready poll may not hang
+const READY_POLL_TIMEOUT_MS = 30_000
 
 // Functions for interacting with the Management App
 const generateManagementAppToken = (): string => {
@@ -30,8 +35,24 @@ const generateManagementAppToken = (): string => {
     return token
 }
 
+// A fusion job is run with one tunnel per leg, so one whose description does not match the contract is
+// left out rather than launched as an ordinary job.
+const withValidFusionJobs = (data: ManagementAppGetReadyStudiesResponse): ManagementAppGetReadyStudiesResponse => ({
+    jobs: data.jobs.flatMap((job) => {
+        if (job.fusion === undefined) return [job]
+        const fusion = fusionEnabled() ? FusionJobSchema.safeParse(job.fusion) : undefined
+        if (!fusion?.success || typeof job.studyId !== 'string') {
+            console.error(`BMA: Leaving out fusion job ${job.jobId}: this Setup App cannot run it as described`)
+            return []
+        }
+        return [{ ...job, fusion: fusion.data }]
+    }),
+})
+
 export const managementAppGetReadyStudiesRequest = async (): Promise<ManagementAppGetReadyStudiesResponse> => {
-    const endpoint = process.env.MANAGEMENT_APP_BASE_URL + '/api/studies/ready'
+    // Fusion jobs are only handed out when asked for, and only an enclave that can start a tunnel asks
+    const asksForFusion = fusionEnabled()
+    const endpoint = process.env.MANAGEMENT_APP_BASE_URL + '/api/studies/ready' + (asksForFusion ? '?fusion=1' : '')
     const token = generateManagementAppToken()
     console.log(`BMA: Fetching ready studies from ${endpoint}`)
     const response = await fetch(endpoint, {
@@ -40,6 +61,7 @@ export const managementAppGetReadyStudiesRequest = async (): Promise<ManagementA
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
         },
+        ...(asksForFusion ? { redirect: 'error' as const, signal: AbortSignal.timeout(READY_POLL_TIMEOUT_MS) } : {}),
     })
 
     if (!response.ok) {
@@ -52,7 +74,7 @@ export const managementAppGetReadyStudiesRequest = async (): Promise<ManagementA
     }
     console.log('BMA: Data received!')
 
-    return data
+    return withValidFusionJobs(data)
 }
 
 export const managementAppGetJobStatus = async (jobId: string): Promise<{ status: string }> => {

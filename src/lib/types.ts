@@ -1,8 +1,13 @@
+import type { FusionJob } from './fusion-schemas'
+
 export type ManagementAppJob = {
     jobId: string
     title: string
     containerLocation: string
     researcherId: string
+    studyId?: string
+    // Only on a job of a fusion study, and only when the poll asked for those
+    fusion?: FusionJob
 }
 
 export type ManagementAppGetReadyStudiesResponse = {
@@ -18,8 +23,10 @@ export type KubernetesPod = {
         }
     }
     status?: {
+        podIP?: string
         containerStatuses?: [
             {
+                name?: string
                 ready: boolean
                 started: boolean
                 state: {
@@ -154,6 +161,7 @@ export function isManagementAppGetReadyStudiesResponse(data: any): data is Manag
 export enum CONTAINER_TYPES {
     SETUP_APP = 'setup-app',
     RESEARCH_CONTAINER = 'research-container',
+    FUSION_TUNNEL = 'fusion-tunnel',
 }
 
 export enum LABELS {
@@ -161,4 +169,7 @@ export enum LABELS {
     COMPONENT = 'component',
     INSTANCE = 'instance',
     JOB_NAME = 'job-name',
+    FUSION_ROLE = 'fusion-role',
+    FUSION_LEG = 'fusion-leg',
+    FUSION_ENCLAVE = 'fusion-enclave',
 }

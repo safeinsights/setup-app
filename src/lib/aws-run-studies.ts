@@ -9,11 +9,16 @@ import {
     MANAGEMENT_APP_TAG_KEY,
     getAllTaskDefinitionsWithJobId,
     getAllTasksWithJobId,
+    FUSION_ROLE_TAG_KEY,
 } from './aws'
 import { ensureValueWithError, filterManagementAppJobs, toManagementAppTagValue } from './utils'
 import { managementAppGetReadyStudiesRequest, toaUpdateJobStatus } from './api'
 import 'dotenv/config'
-import { ManagementAppGetReadyStudiesResponse } from './types'
+import { ManagementAppGetReadyStudiesResponse, ManagementAppJob } from './types'
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager'
+import { fusionTaskDefinitionExtras, locateEcsTunnel, putFusionSecret } from './fusion-aws'
+import { fusionEnabled, isFusionJob } from './fusion-plan'
+import { fusionSupervisor } from './fusion-supervisor'
 
 async function launchStudy(
     client: ECSClient,
@@ -27,6 +32,7 @@ async function launchStudy(
     imageLocation: string,
     studyTitle: string,
     researcherId: string,
+    job?: ManagementAppJob,
 ): Promise<RunTaskCommandOutput> {
     console.log(`Creating task definition for study ${studyTitle} and jobId ${jobId}`)
     const taskTags = [
@@ -42,6 +48,14 @@ async function launchStudy(
 
     const newTaskDefinitionFamily = `${baseTaskDefinitionData.taskDefinition.family}-${jobId}`
 
+    // A fusion job: its tunnels join the task, and their tokens go into a secret of the job's own
+    const fusionExtras = []
+    if (job && isFusionJob(job)) {
+        taskTags.push({ key: FUSION_ROLE_TAG_KEY, value: job.fusion.legs[0].role })
+        const secretArn = await putFusionSecret(new SecretsManagerClient(), job, managementAppTag)
+        fusionExtras.push(fusionTaskDefinitionExtras(job, secretArn))
+    }
+
     const registerTaskDefResponse = await registerECSTaskDefinition(
         client,
         baseTaskDefinitionData.taskDefinition,
@@ -51,6 +65,7 @@ async function launchStudy(
         jobId, // Use job ID as the stream prefix
         researcherId,
         taskTags,
+        ...fusionExtras,
     )
     registerTaskDefResponse.taskDefinition = ensureValueWithError(
         registerTaskDefResponse.taskDefinition,
@@ -115,6 +130,7 @@ export async function runAWSStudies(options: { ignoreAWSJobs: boolean }): Promis
         `Found ${filteredResult.jobs.length} studies that can be job. Job ids: ${filteredResult.jobs.map((job) => job.jobId)}`,
     )
 
+    const failedLaunches = new Set<string>()
     for (const job of filteredResult.jobs) {
         console.log(`Launching study for job ID ${job.jobId}`)
 
@@ -135,18 +151,32 @@ export async function runAWSStudies(options: { ignoreAWSJobs: boolean }): Promis
                 job.containerLocation,
                 job.title,
                 job.researcherId,
+                ...(job.fusion ? [job] : []),
             )
         } catch (error: unknown) {
             // NOTE: The AWS generated message may be confusing to users, so it is logged for
             // devs / operators but not passed through to the TOA
             console.error(`Error launching study for job ID ${job.jobId}. Cause: ${error}`)
             launchSuccess = false
+            failedLaunches.add(job.jobId)
         }
 
         if (launchSuccess) {
             await toaUpdateJobStatus(job.jobId, { status: 'JOB-PROVISIONING' })
         } else {
             await toaUpdateJobStatus(job.jobId, { status: 'JOB-ERRORED', message: 'Failed to launch job' })
+        }
+    }
+    // Every poll, for every fusion job listed and not only the ones just launched: this is also how a
+    // restarted Setup App picks the legs it was brokering back up.
+    if (fusionEnabled()) {
+        const fusionJobs = bmaReadysResults.jobs.filter(isFusionJob)
+        fusionSupervisor.reconcile(fusionJobs)
+        for (const job of fusionJobs) {
+            if (failedLaunches.has(job.jobId)) continue
+            fusionSupervisor.ensure(job, (fusionJob, tunnel) =>
+                locateEcsTunnel(ecsClient, taggingClient, cluster, fusionJob, tunnel),
+            )
         }
     }
 }

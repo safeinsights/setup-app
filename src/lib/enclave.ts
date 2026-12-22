@@ -1,4 +1,6 @@
 import { managementAppGetReadyStudiesRequest, toaUpdateJobStatus } from './api'
+import { fusionEnabled, isFusionJob, type FusionJobRef, type TunnelPlan } from './fusion-plan'
+import { fusionSupervisor, type TunnelLocation } from './fusion-supervisor'
 import { ManagementAppGetReadyStudiesResponse, ManagementAppJob } from './types'
 
 export interface IEnclave<T> {
@@ -18,6 +20,8 @@ export interface IEnclave<T> {
     launchStudy(job: ManagementAppJob, toaEndpointWithJobId: string): Promise<void>
 
     checkForErroredJobs(): Promise<void>
+
+    locateTunnel(job: FusionJobRef, tunnel: TunnelPlan): Promise<TunnelLocation>
 }
 
 export class Enclave<T> implements IEnclave<T> {
@@ -40,6 +44,7 @@ export class Enclave<T> implements IEnclave<T> {
             `Found ${filteredResult.jobs.length} studies that can be job. Job ids: ${filteredResult.jobs.map((job) => job.jobId)}`,
         )
 
+        const failedLaunches = new Set<string>()
         for (const job of filteredResult.jobs) {
             console.log(`Launching study for job ID ${job.jobId}`)
 
@@ -50,10 +55,22 @@ export class Enclave<T> implements IEnclave<T> {
                 /* v8 ignore start */
             } catch (error: unknown) {
                 console.log(`ERROR :::: Error launching study. Cause: ${error}`)
+                failedLaunches.add(job.jobId)
                 await toaUpdateJobStatus(job.jobId, { status: 'JOB-ERRORED', message: `${error}` })
             }
 
             /* v8 ignore end */
+        }
+
+        // Every poll, for every fusion job listed and not only the ones just launched: this is also
+        // how a restarted Setup App picks the legs it was brokering back up.
+        if (fusionEnabled()) {
+            const fusionJobs = bmaReadysResults.jobs.filter(isFusionJob)
+            fusionSupervisor.reconcile(fusionJobs)
+            for (const job of fusionJobs) {
+                if (failedLaunches.has(job.jobId)) continue
+                fusionSupervisor.ensure(job, (fusionJob, tunnel) => this.locateTunnel(fusionJob, tunnel))
+            }
         }
 
         try {
@@ -84,6 +101,9 @@ export class Enclave<T> implements IEnclave<T> {
         throw new Error('Method not implemented.')
     }
     async checkForErroredJobs(): Promise<void> {
+        throw new Error('Method not implemented.')
+    }
+    async locateTunnel(_job: FusionJobRef, _tunnel: TunnelPlan): Promise<TunnelLocation> {
         throw new Error('Method not implemented.')
     }
     /* v8 ignore end */

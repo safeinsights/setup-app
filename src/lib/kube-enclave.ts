@@ -1,5 +1,8 @@
 import { k8sApiCall, k8sGetPodLogs, managementAppGetJobStatus, toaSendLogs, toaUpdateJobStatus } from './api'
 import { Enclave, IEnclave } from './enclave'
+import { deleteFusionSecret, launchFusionKubernetesJob, locateKubernetesTunnel } from './fusion-kube'
+import { isFusionJob, type FusionJobRef, type TunnelPlan } from './fusion-plan'
+import { fusionSupervisor, type TunnelLocation } from './fusion-supervisor'
 import { createKubernetesJob, filterDeployments } from './kube'
 import {
     CONTAINER_TYPES,
@@ -79,7 +82,12 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
         })
     }
 
+    async locateTunnel(job: FusionJobRef, tunnel: TunnelPlan): Promise<TunnelLocation> {
+        return locateKubernetesTunnel(job, tunnel)
+    }
+
     async launchStudy(job: ManagementAppJob, toaEndpointWithJobId: string): Promise<void> {
+        if (isFusionJob(job)) return launchFusionKubernetesJob(job, toaEndpointWithJobId)
         const kubeJob = createKubernetesJob(job.containerLocation, job.jobId, job.title, toaEndpointWithJobId)
         console.log(`Deploying Job ==> ${JSON.stringify(kubeJob)}`)
         try {
@@ -120,13 +128,15 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
                 /* v8 ignore stop */
                 const statuses = job.status?.conditions?.filter((c) => c.type === 'Complete' && c.status === 'True')
                 if (statuses && statuses.length > 0) {
-                    console.log(`Cleaning up Job ${job.metadata.labels.instance}`)
                     const jobContainers = containers.filter(
                         (c) =>
                             c.metadata?.labels?.[LABELS.MANAGED_BY] === CONTAINER_TYPES.SETUP_APP &&
                             c.metadata?.labels?.[LABELS.COMPONENT] === CONTAINER_TYPES.RESEARCH_CONTAINER &&
                             c.metadata?.labels?.[LABELS.JOB_NAME] === job.metadata.name,
                     )
+                    const fusionRole = job.metadata.labels[LABELS.FUSION_ROLE]
+                    if (fusionRole !== undefined && !(await this.releaseFusionJob(job, jobContainers))) continue
+                    console.log(`Cleaning up Job ${job.metadata.labels.instance}`)
                     /* v8 ignore start */
                     if (jobContainers && jobContainers.length > 0) {
                         for (const c of jobContainers) {
@@ -136,9 +146,28 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
                     }
                     /* v8 ignore stop */
                     await this.deleteIfPresent('batch', `jobs/${job.metadata.name}`)
+                    if (fusionRole !== undefined) await deleteFusionSecret(String(job.metadata.labels.instance))
                 }
             }
         }
+    }
+
+    // A finished fusion job: its source delivers the log, which is all a source has, and nothing is
+    // deleted while the Management App lists the job, or the next poll would launch it again.
+    // Answers whether the job may be deleted now.
+    async releaseFusionJob(job: KubernetesJob, pods: KubernetesPod[]): Promise<boolean> {
+        const jobId = String(job.metadata.labels.instance)
+        if (job.metadata.labels[LABELS.FUSION_ROLE] === 'source' && fusionSupervisor.needsLogUpload(jobId)) {
+            try {
+                for (const pod of pods) {
+                    await toaSendLogs(jobId, await k8sGetPodLogs(pod.metadata.name, `research-container-${jobId}`))
+                }
+                fusionSupervisor.markLogUploaded(jobId)
+            } catch (error: unknown) {
+                console.error(`Failed to send logs for fusion job ${jobId}. Cause: ${error}`)
+            }
+        }
+        return !fusionSupervisor.isListed(jobId) && !fusionSupervisor.isServing(jobId)
     }
     // Pod first then the owning Job, matching the order used in cleanup
     async removeFailedJob(pod: KubernetesPod): Promise<void> {
@@ -146,6 +175,9 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
         const jobName = pod.metadata?.labels?.[LABELS.JOB_NAME]
         if (jobName) {
             await this.deleteIfPresent('batch', `jobs/${jobName}`)
+        }
+        if (pod.metadata?.labels?.[LABELS.FUSION_ROLE] !== undefined) {
+            await deleteFusionSecret(String(pod.metadata.labels[LABELS.INSTANCE]))
         }
     }
 

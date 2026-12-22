@@ -15,6 +15,9 @@ import {
     TaskDefinitionStatus,
     DescribeTasksCommand,
     DescribeTasksCommandOutput,
+    type ContainerDefinition,
+    type KeyValuePair,
+    type Secret,
 } from '@aws-sdk/client-ecs'
 import { CloudWatchLogsClient, paginateFilterLogEvents } from '@aws-sdk/client-cloudwatch-logs'
 import {
@@ -30,6 +33,8 @@ export const JOB_ID_TAG_KEY = 'jobId'
 export const TITLE_TAG_KEY = 'title'
 export const RESEARCHER_ID_TAG_KEY = 'researcherId'
 export const MANAGEMENT_APP_TAG_KEY = 'managementApp'
+export const FUSION_ROLE_TAG_KEY = 'fusionRole'
+export const RESEARCH_CONTAINER_NAME = 'ResearchContainer'
 
 export type LogEntry = {
     timestamp: number
@@ -50,6 +55,24 @@ export async function getECSTaskDefinition(
     return result
 }
 
+// What a fusion job adds to its task: more environment and secrets for the research container, and
+// one more container per tunnel.
+export type TaskDefinitionExtras = {
+    environment: KeyValuePair[]
+    secrets: Secret[]
+    containers: ContainerDefinition[]
+}
+
+// The one container that runs the researcher's code. Every other container of the base task
+// definition is a sidecar and keeps its own image.
+function findResearchContainer(containers: ContainerDefinition[]): ContainerDefinition | undefined {
+    const named = containers.find((container) => container.name === RESEARCH_CONTAINER_NAME)
+    if (named || containers.length <= 1) return named ?? containers[0]
+    throw new Error(
+        `Cannot tell which of ${containers.length} containers runs the study: name one ${RESEARCH_CONTAINER_NAME}`,
+    )
+}
+
 export async function registerECSTaskDefinition(
     client: ECSClient,
     baseTaskDefinition: TaskDefinition,
@@ -59,11 +82,23 @@ export async function registerECSTaskDefinition(
     logStreamPrefix: string,
     researcherId: string,
     tags: Tag[],
+    extras?: TaskDefinitionExtras,
 ): Promise<RegisterTaskDefinitionCommandOutput> {
     // Create a derived task definition using the base
     // The following defines a new family versus versioning the base family
 
-    const containerDefinition = baseTaskDefinition.containerDefinitions?.map((container) => {
+    const baseContainers = baseTaskDefinition.containerDefinitions
+    const researchContainer = findResearchContainer(baseContainers ?? [])
+
+    const containerDefinition = baseContainers?.map((container) => {
+        if (container !== researchContainer) {
+            // A sidecar: its logs join the job's streams, and nothing else about it changes
+            if (container.logConfiguration?.options) {
+                container.logConfiguration.options['awslogs-stream-prefix'] = logStreamPrefix
+            }
+            return container
+        }
+
         const environment = ensureValueWithError(container.environment, `No environment found on ${container}`)
         const logConfiguration = ensureValueWithError(
             container.logConfiguration,
@@ -81,13 +116,27 @@ export async function registerECSTaskDefinition(
             name: 'RESEARCHER_ID',
             value: researcherId,
         })
+        if (!extras) {
+            return {
+                ...container,
+                environment,
+                logConfiguration,
+                image: imageLocation,
+            }
+        }
+        environment.push(...extras.environment)
         return {
             ...container,
             environment,
+            secrets: [...(container.secrets ?? []), ...extras.secrets],
             logConfiguration,
             image: imageLocation,
         }
     })
+    // Added containers log where the research container does, each under its own name
+    for (const container of extras?.containers ?? []) {
+        containerDefinition?.push({ logConfiguration: researchContainer?.logConfiguration, ...container })
+    }
 
     console.log('AWS: START: Registering task definition ...')
 
@@ -282,7 +331,7 @@ export async function getLogsForTask(taskId: string, jobId: string): Promise<Log
     )
     const taskDefData = await getECSTaskDefinition(ecsClient, baseTaskDefinitionFamily)
     const logConfiguration = taskDefData.taskDefinition?.containerDefinitions?.find(
-        (container) => container.name === 'ResearchContainer',
+        (container) => container.name === RESEARCH_CONTAINER_NAME,
     )?.logConfiguration
     ensureValueWithError(logConfiguration, `Could not find log configuration for task ${taskId}`)
     console.log(`Found log configuration`, logConfiguration)
