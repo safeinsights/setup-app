@@ -113,6 +113,56 @@ TOKEN=$(aws ecr get-authorization-token --output text --query 'authorizationData
 
 This command retrieves an authorization token that can be used to authenticate with private Docker registries.
 
+### Fusion studies
+
+A fusion study runs one job at each organization, and the research containers of those jobs exchange
+messages through encrypted tunnels. The Setup App starts one tunnel
+([fusion-tunnel-app](https://github.com/safeinsights/fusion-tunnel-app)) per leg of a job, next to
+the research container, and stays the tunnel's broker until the leg ends: it publishes the tunnel's
+key signed with the organization key, fetches and renews the relay token, delivers the peer's key and
+forwards the tunnel's status reports to the Management App.
+
+Fusion is off until `FUSION_TUNNEL_IMAGE` is set. Without it the ready poll is the request it has
+always been, and a fusion job the Management App hands out anyway is left out rather than run as an
+ordinary job.
+
+| Variable                                                                                           | Meaning                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FUSION_TUNNEL_IMAGE`                                                                              | Image of the tunnel. Setting it turns fusion on: the poll then asks with `?fusion=1`.                                                                                              |
+| `FUSION_TUNNEL_START_TIMEOUT_SECONDS`                                                              | How long a tunnel may take to answer after launch before the job is reported as errored. Default 600.                                                                              |
+| `FUSION_BROKER_POLL_MS`, `FUSION_BROKER_STATUS_INTERVAL_MS`, `FUSION_BROKER_TOKEN_REFRESH_LEAD_MS` | Broker timing: how often a tunnel is asked for its status (1000), how often an unchanged status is forwarded (60000), how long before expiry the relay token is replaced (120000). |
+| `FUSION_TUNNEL_EGRESS_NETWORK`                                                                     | Docker only. Network through which tunnels reach the relay. Default `bridge`.                                                                                                      |
+| `SETUP_APP_CONTAINER`                                                                              | Docker only. Name or id of the Setup App's own container, when it is not its hostname.                                                                                             |
+| `FUSION_TUNNEL_PULL_SECRET`                                                                        | Kubernetes only. Image pull secret for the tunnel image, when `HARBOR_PULL_SECRET` does not cover it.                                                                              |
+| `FUSION_SECRET_PREFIX`                                                                             | ECS only. Name prefix of the Secrets Manager secret of each job. Default `safeinsights/setup-app/fusion/`.                                                                         |
+
+How the pieces are placed:
+
+- **Docker**: each job gets an internal network `fusion-<jobId>` holding its research container
+  (`rc-<jobId>`), its tunnels (`fusion-tunnel-<jobId>-<n>`) and the Setup App. Only the tunnels are
+  also on the egress network. The Setup App must itself run in a container on the same daemon. Docker
+  has no secret store, so the tokens are environment variables of the containers. The tunnel
+  image is pulled only when it is in the same registry as the study image, because
+  `DOCKER_REGISTRY_AUTH` is that registry's credential; kept anywhere else, it has to be on the
+  daemon already.
+- **Kubernetes**: the tunnels are sidecars of the job's pod, and the tokens are in a Secret
+  `fusion-<jobId>` that the containers read through `secretKeyRef`. The Setup App's service account
+  needs `create` and `delete` on Secrets in its namespace, and a network path to the pod on the
+  tunnel ports (3003 and up).
+- **ECS**: the tunnels are extra containers of the job's task (`FusionTunnel<n>`), and the tokens
+  are in one Secrets Manager secret per job. The Setup App's role needs `secretsmanager:CreateSecret`,
+  `PutSecretValue`, `TagResource` and `DeleteSecret` on the prefix, the task execution role needs
+  `secretsmanager:GetSecretValue` on it, and the Setup App needs a network path to the task on the
+  tunnel ports. The base task definition must name its research container `ResearchContainer` if it
+  has more than one container: only that container is given the study image.
+
+Each tunnel has a provisioning token of its own, and the research container has a different token
+for the same tunnel. Both are derived from the organization key, the job and the leg, so nothing is
+stored and a restarted Setup App resumes the legs it was brokering.
+
+A source job has no outputs: the Setup App uploads the log of its research container when that
+container ends cleanly. A destination job uploads its own results, as an ordinary job does.
+
 ### Local enclave stack
 
 The [experiments](https://github.com/safeinsights/experiments) repo's `local-enclave/` runs this app
