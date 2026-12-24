@@ -56,11 +56,11 @@ export async function putFusionSecret(
                 ],
             }),
         )
-        return ensureValueWithError(created.ARN, `No ARN for secret ${name}`)
+        return ensureValueWithError(created.ARN, `Secrets Manager returned no ARN for the tokens of job ${job.jobId}`)
     } catch (error: unknown) {
         if (!(error instanceof ResourceExistsException)) throw error
         const replaced = await client.send(new PutSecretValueCommand({ SecretId: name, SecretString: secretString }))
-        return ensureValueWithError(replaced.ARN, `No ARN for secret ${name}`)
+        return ensureValueWithError(replaced.ARN, `Secrets Manager returned no ARN for the tokens of job ${job.jobId}`)
     }
 }
 
