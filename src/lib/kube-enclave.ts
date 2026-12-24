@@ -152,20 +152,20 @@ class KubernetesEnclave extends Enclave<KubernetesJob> implements IEnclave<Kuber
         }
     }
 
-    // A finished fusion job: its source delivers the log, which is all a source has, and nothing is
-    // deleted while the Management App lists the job, or the next poll would launch it again.
-    // Answers whether the job may be deleted now.
+    // A finished fusion job: its log is delivered (all a source has; a destination's follows its
+    // results), and nothing is deleted while the Management App lists the job, or the next poll would
+    // launch it again. Answers whether the job may be deleted now.
     async releaseFusionJob(job: KubernetesJob, pods: KubernetesPod[]): Promise<boolean> {
         const jobId = String(job.metadata.labels.instance)
-        if (job.metadata.labels[LABELS.FUSION_ROLE] === 'source' && fusionSupervisor.needsLogUpload(jobId)) {
-            try {
+        try {
+            if (await fusionSupervisor.wantsLogUpload(jobId, job.metadata.labels[LABELS.FUSION_ROLE])) {
                 for (const pod of pods) {
                     await toaSendLogs(jobId, await k8sGetPodLogs(pod.metadata.name, `research-container-${jobId}`))
                 }
                 fusionSupervisor.markLogUploaded(jobId)
-            } catch (error: unknown) {
-                console.error(`Failed to send logs for fusion job ${jobId}. Cause: ${error}`)
             }
+        } catch (error: unknown) {
+            console.error(`Failed to send logs for fusion job ${jobId}. Cause: ${error}`)
         }
         return !fusionSupervisor.isListed(jobId) && !fusionSupervisor.isServing(jobId)
     }

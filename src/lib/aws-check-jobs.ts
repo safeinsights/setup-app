@@ -54,9 +54,9 @@ async function cleanupTaskDefs(
     }
 }
 
-// A fusion source has no outputs, so the log of a clean run is all it delivers
-async function sendSourceLog(job: Task, jobId: string): Promise<void> {
-    if (!fusionSupervisor.needsLogUpload(jobId)) return
+// The log of a clean fusion run: all a source delivers, and for a destination it follows the results
+async function sendFusionLog(job: Task, jobId: string, role: string): Promise<void> {
+    if (!(await fusionSupervisor.wantsLogUpload(jobId, role))) return
     const taskId = ensureValueWithError(job.taskArn?.split('/').at(-1))
     const logs = await getLogsForTask(taskId, jobId)
     if (logs.length === 0 && logsMayStillArrive(job)) {
@@ -143,8 +143,8 @@ async function reportErroredTasks(
                     // job. Its broker reports a leg that failed.
                     if (fusionRole && container.name?.startsWith(TUNNEL_CONTAINER_PREFIX)) continue
                     const maybeExitCode = container.exitCode
-                    if (maybeExitCode === 0 && fusionRole === 'source' && container.name === RESEARCH_CONTAINER_NAME) {
-                        await sendSourceLog(job, jobId)
+                    if (maybeExitCode === 0 && fusionRole && container.name === RESEARCH_CONTAINER_NAME) {
+                        await sendFusionLog(job, jobId, fusionRole)
                     }
                     if (maybeExitCode !== undefined && maybeExitCode !== 0) {
                         // Prevent sending logs if they have already been sent

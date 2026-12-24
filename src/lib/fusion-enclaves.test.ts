@@ -323,12 +323,20 @@ describe('KubernetesEnclave', () => {
         },
     )
 
-    it('uploads no log for a finished destination, and tries a failed source upload again next poll', async () => {
+    it('sends the log of a finished destination only once its results are in', async () => {
+        vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-RUNNING' } as never)
         cluster(completedJob('destination'), pod('destination'))
         await new KubernetesEnclave().cleanup()
         expect(api.toaSendLogs).not.toHaveBeenCalled()
         expect(deleted()).toEqual(['pods/pod-1', 'jobs/job-1'])
 
+        vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'RUN-COMPLETE' } as never)
+        cluster(completedJob('destination'), pod('destination'))
+        await new KubernetesEnclave().cleanup()
+        expect(api.toaSendLogs).toHaveBeenCalledExactlyOnceWith(JOB_ID, logs)
+    })
+
+    it('tries a failed source upload again next poll', async () => {
         vi.mocked(api.toaSendLogs).mockRejectedValue(new Error('TOA is down'))
         cluster(completedJob('source'), pod('source'))
         await new KubernetesEnclave().cleanup()

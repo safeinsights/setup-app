@@ -211,8 +211,9 @@ const cleanupFusionJob = async (
         // A failed one is reported and removed by the errored-jobs check; the tunnels follow then
         if (inspected.State.ExitCode !== 0) return
 
-        // A source has no outputs, so its log is all it delivers. Once, and while the run is still open.
-        if (research.Labels[LABELS.FUSION_ROLE] === 'source' && supervisor.needsLogUpload(jobId)) {
+        // Once, and while the run is still open: a source's log is all it delivers, a destination's
+        // follows its results.
+        if (await supervisor.wantsLogUpload(jobId, research.Labels[LABELS.FUSION_ROLE])) {
             await toaSendLogs(jobId, await dockerGetContainerLogs(research.Id))
             supervisor.markLogUploaded(jobId)
         }

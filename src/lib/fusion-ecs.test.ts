@@ -279,6 +279,16 @@ describe('checkForAWSErroredJobs with fusion jobs', () => {
         expect(api.toaUpdateJobStatus).not.toHaveBeenCalled()
     })
 
+    it('sends the log of a destination that finished cleanly only once its results are in', async () => {
+        stopped(task('destination', [{ name: 'ResearchContainer', exitCode: 0 }]))
+        await checkForAWSErroredJobs()
+        expect(api.toaSendLogs).not.toHaveBeenCalled()
+
+        vi.mocked(api.managementAppGetJobStatus).mockResolvedValue({ status: 'RUN-COMPLETE' } as never)
+        await checkForAWSErroredJobs()
+        expect(api.toaSendLogs).toHaveBeenCalledExactlyOnceWith(JOB_ID, logs)
+    })
+
     it('sends that log once', async () => {
         vi.mocked(fusionSupervisor.needsLogUpload).mockReturnValue(false)
         stopped(task('source', [{ name: 'ResearchContainer', exitCode: 0 }]))

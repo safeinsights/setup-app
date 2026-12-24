@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TUNNEL_URL, fusionJob, hubJob, localStatus, useOrgKey } from '@/tests/fusion.helpers'
-import { toaUpdateJobStatus } from './api'
+import { managementAppGetJobStatus, toaUpdateJobStatus } from './api'
 import { BROKER_DEFAULTS, readLocalStatus, runBroker, type BrokerEnd } from './fusion-broker'
 import { provisionTunnel } from './fusion-provision'
 import { FusionSupervisor, supervisorOptions, type TunnelLocation } from './fusion-supervisor'
 
-vi.mock('./api', () => ({ toaUpdateJobStatus: vi.fn() }))
+vi.mock('./api', () => ({ managementAppGetJobStatus: vi.fn(), toaUpdateJobStatus: vi.fn() }))
 vi.mock('./fusion-broker', async (original) => ({
     ...(await original<typeof import('./fusion-broker')>()),
     readLocalStatus: vi.fn(),
@@ -249,7 +249,32 @@ describe('FusionSupervisor', () => {
         expect(locate).toHaveBeenCalledTimes(2)
     })
 
-    it('sends a source log once, and remembers that for a day', () => {
+    it('wants a source log without asking, and a destination log only once its results are in', async () => {
+        vi.mocked(managementAppGetJobStatus).mockReset()
+        expect(await supervisor.wantsLogUpload('source-job', 'source')).toBe(true)
+        expect(managementAppGetJobStatus).not.toHaveBeenCalled()
+
+        vi.mocked(managementAppGetJobStatus).mockResolvedValue({ status: 'RUN-COMPLETE' })
+        expect(await supervisor.wantsLogUpload('done', 'destination')).toBe(true)
+        expect(supervisor.needsLogUpload('done')).toBe(true)
+
+        // Without results the log would be recorded as a failure, so it is given up, and not asked about again
+        vi.mocked(managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-RUNNING' })
+        expect(await supervisor.wantsLogUpload('empty', 'destination')).toBe(false)
+        expect(await supervisor.wantsLogUpload('empty', 'destination')).toBe(false)
+        expect(managementAppGetJobStatus).toHaveBeenCalledTimes(2)
+
+        supervisor.markLogUploaded('source-job')
+        expect(await supervisor.wantsLogUpload('source-job', 'source')).toBe(false)
+    })
+
+    it('asks again next time when the status of a destination cannot be read', async () => {
+        vi.mocked(managementAppGetJobStatus).mockRejectedValue(new Error('BMA unavailable'))
+        await expect(supervisor.wantsLogUpload('job', 'destination')).rejects.toThrow('BMA unavailable')
+        expect(supervisor.needsLogUpload('job')).toBe(true)
+    })
+
+    it('sends a log once, and remembers that for a day', () => {
         vi.useFakeTimers()
         try {
             expect(supervisor.needsLogUpload('job')).toBe(true)

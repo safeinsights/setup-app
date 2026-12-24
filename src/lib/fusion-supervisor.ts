@@ -1,4 +1,4 @@
-import { toaUpdateJobStatus } from './api'
+import { managementAppGetJobStatus, toaUpdateJobStatus } from './api'
 import { brokerOptionsFromEnv, readLocalStatus, runBroker, type BrokerOptions } from './fusion-broker'
 import { planFusionJob, type FusionJobRef, type TunnelPlan } from './fusion-plan'
 import { legRef, provisionTunnel } from './fusion-provision'
@@ -59,9 +59,22 @@ export class FusionSupervisor {
         return [...this.serving.keys()].some((key) => key.startsWith(`${jobId}:`))
     }
 
-    // A source's log goes up once. Forgotten by a restart, after which it goes up once more.
+    // A job's log goes up once. Forgotten by a restart, after which it goes up once more.
     needsLogUpload(jobId: string): boolean {
         return !this.logsSent.has(jobId)
+    }
+
+    // Whether the log of a research container that ended cleanly goes up now. A source's always does:
+    // it is all a source delivers. A destination's is kept by the Management App only once its results
+    // are in, and a log ahead of them would be recorded as a failed run, so without them it is not sent.
+    async wantsLogUpload(jobId: string, role: unknown): Promise<boolean> {
+        if (!this.needsLogUpload(jobId)) return false
+        if (role === 'source') return true
+        const { status } = await managementAppGetJobStatus(jobId)
+        if (status === 'RUN-COMPLETE') return true
+        console.log(JSON.stringify({ event: 'fusion.destination-log-skipped', jobId }))
+        this.markLogUploaded(jobId)
+        return false
     }
 
     markLogUploaded(jobId: string): void {

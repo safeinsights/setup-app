@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { JOB_ID, fusionJob, hubJob, useOrgKey } from '@/tests/fusion.helpers'
-import { dockerApiCall, dockerGetContainerLogs, toaSendLogs } from './api'
+import { dockerApiCall, dockerGetContainerLogs, managementAppGetJobStatus, toaSendLogs } from './api'
 import { createContainerObject, pullContainer } from './docker'
 import {
     cleanupFusionJobs,
@@ -337,11 +337,27 @@ describe('cleanupFusionJobs', () => {
         expect(paths(calls).filter((path) => !path.startsWith('GET'))).toEqual([])
     })
 
-    it('uploads no log for a destination: its outputs are its delivery', async () => {
+    it('sends the log of a destination whose results are in, once', async () => {
+        vi.mocked(managementAppGetJobStatus).mockResolvedValue({ status: 'RUN-COMPLETE' })
         docker(finished(0))
+        const containers = [research('exited', 'destination'), tunnel('running')]
 
-        await cleanupFusionJobs([research('exited', 'destination'), tunnel('exited')], supervisor)
+        await cleanupFusionJobs(containers, supervisor)
+        await cleanupFusionJobs(containers, supervisor)
 
+        expect(managementAppGetJobStatus).toHaveBeenCalledExactlyOnceWith(JOB_ID)
+        expect(toaSendLogs).toHaveBeenCalledExactlyOnceWith(JOB_ID, [{ timestamp: 1, message: 'served two rounds' }])
+    })
+
+    it('sends no log for a destination that ended without results: it would read as a failed run', async () => {
+        vi.mocked(managementAppGetJobStatus).mockResolvedValue({ status: 'JOB-RUNNING' })
+        docker(finished(0))
+        const containers = [research('exited', 'destination'), tunnel('exited')]
+
+        await cleanupFusionJobs(containers, supervisor)
+        await cleanupFusionJobs(containers, supervisor)
+
+        expect(managementAppGetJobStatus).toHaveBeenCalledOnce()
         expect(toaSendLogs).not.toHaveBeenCalled()
     })
 
@@ -385,6 +401,7 @@ describe('cleanupFusionJobs', () => {
 
     it('stops a tunnel that outlives a cleanly finished research container for too long', async () => {
         const calls = docker(finished(0, 10 * 60_000))
+        supervisor.markLogUploaded(JOB_ID)
 
         await cleanupFusionJobs(
             [research('exited', 'destination'), tunnel('running'), tunnel('exited', 't2')],

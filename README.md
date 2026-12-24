@@ -161,7 +161,9 @@ for the same tunnel. Both are derived from the organization key, the job and the
 stored and a restarted Setup App resumes the legs it was brokering.
 
 A source job has no outputs: the Setup App uploads the log of its research container when that
-container ends cleanly. A destination job uploads its own results, as an ordinary job does.
+container ends cleanly. A destination job uploads its own results, as an ordinary job does, and the
+Setup App then uploads its log too. It does so only once the Management App shows the results have
+arrived, because a destination's log without results is recorded there as a failed run.
 
 ### Local enclave stack
 
