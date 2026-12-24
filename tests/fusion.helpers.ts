@@ -46,8 +46,18 @@ export const fusionJob = (legs: FusionLeg[] = [fusionLeg()], jobId = JOB_ID): Fu
 // A hub: one destination job with a leg from each of two sources
 export const hubJob = (): FusionJobRef =>
     fusionJob([
-        fusionLeg({ legId: 'leg-a', role: 'destination', peerOrgSlug: 'dp-a', direction: 'dp-a->si-hub' }),
-        fusionLeg({ legId: 'leg-b', role: 'destination', peerOrgSlug: 'dp-b', direction: 'dp-b->si-hub' }),
+        fusionLeg({
+            legId: 'leg-a',
+            role: 'destination',
+            peerOrgSlug: 'dp-a',
+            direction: 'dp-a->safeinsights-fusion-hub',
+        }),
+        fusionLeg({
+            legId: 'leg-b',
+            role: 'destination',
+            peerOrgSlug: 'dp-b',
+            direction: 'dp-b->safeinsights-fusion-hub',
+        }),
     ])
 
 export const identity = () => ({
