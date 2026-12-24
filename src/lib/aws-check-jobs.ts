@@ -11,8 +11,13 @@ import {
     getAllTasksWithJobId,
     getLogsForTask,
     JOB_ID_TAG_KEY,
+    FUSION_ROLE_TAG_KEY,
+    RESEARCH_CONTAINER_NAME,
     type LogEntry,
 } from '../lib/aws'
+import { deleteFusionSecret, TUNNEL_CONTAINER_PREFIX } from '../lib/fusion-aws'
+import { fusionSupervisor } from '../lib/fusion-supervisor'
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager'
 import { ensureValueWithError, filterOrphanTaskDefinitions, toManagementAppTagValue } from '../lib/utils'
 import { ECSClient, type Task, TaskStopCode } from '@aws-sdk/client-ecs'
 import { ResourceGroupsTaggingAPIClient } from '@aws-sdk/client-resource-groups-tagging-api'
@@ -39,6 +44,27 @@ async function cleanupTaskDefs(
     const orphanTaskDefinitions = filterOrphanTaskDefinitions(bmaResults, taskDefsWithJobId)
     console.log(`Found ${orphanTaskDefinitions.length} orphan task definitions to delete`)
     await deleteECSTaskDefinitions(ecsClient, orphanTaskDefinitions)
+
+    // A fusion job's tokens go with its task definition
+    for (const taskDef of taskDefsWithJobId) {
+        const isFusion = taskDef.Tags?.some((tag) => tag.Key === FUSION_ROLE_TAG_KEY)
+        if (!isFusion || !orphanTaskDefinitions.includes(taskDef.ResourceARN ?? '')) continue
+        const jobId = ensureValueWithError(taskDef.Tags?.find((tag) => tag.Key === JOB_ID_TAG_KEY)?.Value)
+        await deleteFusionSecret(new SecretsManagerClient(), jobId)
+    }
+}
+
+// The log of a clean fusion run: all a source delivers, and for a destination it follows the results
+async function sendFusionLog(job: Task, jobId: string, role: string): Promise<void> {
+    if (!(await fusionSupervisor.wantsLogUpload(jobId, role))) return
+    const taskId = ensureValueWithError(job.taskArn?.split('/').at(-1))
+    const logs = await getLogsForTask(taskId, jobId)
+    if (logs.length === 0 && logsMayStillArrive(job)) {
+        console.log(`No logs in CloudWatch yet for fusion job ${jobId}, checking again next poll`)
+        return
+    }
+    await toaSendLogs(jobId, logs)
+    fusionSupervisor.markLogUploaded(jobId)
 }
 
 export async function checkForAWSErroredJobs(): Promise<void> {
@@ -107,11 +133,19 @@ async function reportErroredTasks(
                 await toaUpdateJobStatus(jobId, { status: 'JOB-ERRORED', message: 'Task failed to start' })
             }
 
+            const fusionRole = job.tags?.find((tag) => tag.key === FUSION_ROLE_TAG_KEY)?.value
+
             if (job.stopCode === TaskStopCode.ESSENTIAL_CONTAINER_EXITED) {
                 // We only expect one container in practice today, but the following will
                 // set a status error if any container in the task has a non-zero exit code
                 for (const container of job.containers ?? []) {
+                    // A tunnel is stopped with its task, so its exit code says nothing about the
+                    // job. Its broker reports a leg that failed.
+                    if (fusionRole && container.name?.startsWith(TUNNEL_CONTAINER_PREFIX)) continue
                     const maybeExitCode = container.exitCode
+                    if (maybeExitCode === 0 && fusionRole && container.name === RESEARCH_CONTAINER_NAME) {
+                        await sendFusionLog(job, jobId, fusionRole)
+                    }
                     if (maybeExitCode !== undefined && maybeExitCode !== 0) {
                         // Prevent sending logs if they have already been sent
                         const response = await managementAppGetJobStatus(jobId)

@@ -8,6 +8,15 @@ import {
 import { createContainerObject, filterContainers, pullContainer } from './docker'
 import { Enclave, IEnclave } from './enclave'
 import {
+    cleanupFusionJobs,
+    isForeignFusionContainer,
+    isFusionContainer,
+    launchFusionStudy,
+    locateDockerTunnel,
+} from './fusion-docker'
+import { isFusionJob, type FusionJobRef, type TunnelPlan } from './fusion-plan'
+import type { TunnelLocation } from './fusion-supervisor'
+import {
     CONTAINER_TYPES,
     DockerApiContainerResponse,
     DockerApiError,
@@ -36,14 +45,17 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
 
     async cleanup(): Promise<void> {
         console.log('Cleaning up the enclave. Removing successfully ran studies.')
+        const allContainers = await this.getAllStudiesInEnclave()
+        // A fusion job's containers are taken down together, by its own rules
+        await cleanupFusionJobs(allContainers)
         const successfulContainers = filterContainers(
-            await this.getAllStudiesInEnclave(),
+            allContainers,
             {
                 component: CONTAINER_TYPES.RESEARCH_CONTAINER,
                 'managed-by': CONTAINER_TYPES.SETUP_APP,
             },
             ['exited'],
-        )
+        ).filter((container) => !isFusionContainer(container))
         for (const container of successfulContainers) {
             const containerExitResult = await this.inspectContainer(container.Id)
             if (!containerExitResult) continue
@@ -108,7 +120,12 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
         console.log(`Found ${containers.length} containers deployed!`)
         return containers
     }
+    async locateTunnel(job: FusionJobRef, tunnel: TunnelPlan): Promise<TunnelLocation> {
+        return locateDockerTunnel(job, tunnel)
+    }
+
     async launchStudy(job: ManagementAppJob, toaEndpointWithJobId: string): Promise<void> {
+        if (isFusionJob(job)) return launchFusionStudy(job, toaEndpointWithJobId)
         const researchContainerNetwork = process.env.RESEARCH_CONTAINER_NETWORK
         const container = createContainerObject(
             job.containerLocation,
@@ -145,7 +162,7 @@ class DockerEnclave extends Enclave<DockerApiContainersResponse> implements IEnc
             },
             // Docker leaves a container it refused to start (bad entrypoint, unknown user...) as 'created'
             ['exited', 'created'],
-        )
+        ).filter((container) => !isForeignFusionContainer(container))
         for (const container of exitedContainers) {
             try {
                 const containerExitResult = await this.inspectContainer(container.Id)
