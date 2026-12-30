@@ -63,7 +63,7 @@ To start the Setup app using Docker, the following environment variables must be
 - `DOCKER_API_PROTOCOL`: `http` or `https`, defaulting to `https`. Only applies to TCP; socket connections are always plain HTTP, which is what the daemon speaks there.
 - `DOCKER_API_ALLOW_INSECURE_HTTP`: Set to `true` to permit plaintext TCP. Without it, an `http` TCP connection is refused rather than sending traffic in the clear. Registry credentials are withheld on plaintext TCP either way.
 - `DOCKER_API_VERSION`: Specifies the version of the Docker Engine API to use when building URLs for REST requests.
-- `RESEARCH_CONTAINER_ENV`: Comma-separated names of setup-app environment variables to copy into each research container (for example AWS credentials and `HIGHLIGHTS_*` data locations), the Docker counterpart of the `BQ_*` forwarding in Kubernetes mode. Unset names are skipped.
+- `RESEARCH_CONTAINER_ENV`: Comma-separated names of setup-app environment variables to copy into each research container (for example AWS credentials and `HIGHLIGHTS_*` data locations). Unset names are skipped, and `TRUSTED_OUTPUT_ENDPOINT` is never copied: setup-app sets it per job. Kubernetes mode reads the same setting.
 - `DOCKER_REGISTRY_AUTH`: A base64-encoded value used to authenticate against private registries. More details could be found [here](https://docs.docker.com/reference/api/engine/version/v1.48/#section/Authentication). Sent only when pulling an image, since the daemon forwards it to whatever registry the image location resolves to.
 
 #### Reaching the Docker Engine API over TCP (Development)
@@ -112,6 +112,31 @@ TOKEN=$(aws ecr get-authorization-token --output text --query 'authorizationData
 ```
 
 This command retrieves an authorization token that can be used to authenticate with private Docker registries.
+
+### Kubernetes
+
+With `DEPLOYMENT_ENVIRONMENT=KUBERNETES`, setup-app creates a Job per study in its own namespace, through the
+Kubernetes API with its service account (`K8S_APISERVER`, `K8S_SERVICEACCOUNT_PATH`). Each research pod gets
+`TRUSTED_OUTPUT_ENDPOINT`; these optional settings give it access to the enclave's data:
+
+- `RESEARCH_CONTAINER_ENV`: Comma-separated names of setup-app environment variables to copy into the research
+  container, as in Docker mode. Values end up in the Job spec, so use it for settings such as hosts and database
+  names, not for credentials.
+- `RESEARCH_CONTAINER_SECRET`: Name of a Secret in setup-app's namespace whose keys become the research
+  container's environment (`envFrom`). Use it for credentials: the kubelet reads the Secret when it starts the pod,
+  so the values appear neither in the Job spec nor in setup-app. A missing Secret leaves the pod in
+  `CreateContainerConfigError`, which setup-app reports as `JOB-ERRORED`. Variables set by setup-app take
+  precedence over the Secret's keys of the same name.
+- `BQ_PROJECT`, `BQ_DATASET`, `BQ_TABLE`, `BQ_BILLING_PROJECT`: BigQuery settings copied into the container (GCP).
+- `RESEARCH_SERVICE_ACCOUNT`: Service account the research pods run as, for example one bound to a cloud identity.
+- `RESEARCH_CONTAINER_RESOURCES`: JSON of a container `resources` block, for example
+  `{"requests":{"cpu":"2","memory":"8Gi"},"limits":{"memory":"8Gi"}}`.
+- `RESEARCH_CONTAINER_TIMEOUT_SECONDS`: Stop a research pod that runs longer than this and report the study as
+  `JOB-ERRORED`.
+- `HARBOR_PULL_SECRET`: Name of the image pull Secret for the research images.
+
+setup-app checks `RESEARCH_CONTAINER_RESOURCES`, `RESEARCH_CONTAINER_TIMEOUT_SECONDS` and
+`RESEARCH_CONTAINER_SECRET` at startup and exits if one is malformed.
 
 ### Local enclave stack
 

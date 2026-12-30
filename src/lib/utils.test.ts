@@ -9,6 +9,7 @@ import {
     filterManagementAppJobs,
     filterOrphanTaskDefinitions,
     hasReadWritePermissions,
+    researchContainerEnv,
     toManagementAppTagValue,
     sanitize,
 } from '../lib/utils'
@@ -212,5 +213,26 @@ describe('errorMessage', () => {
     it('serializes anything else instead of printing [object Object]', () => {
         expect(errorMessage({ message: 'No such container: abc' })).toBe('{"message":"No such container: abc"}')
         expect(errorMessage('plain')).toBe('plain')
+    })
+})
+
+describe('researchContainerEnv', () => {
+    it('returns nothing when RESEARCH_CONTAINER_ENV is unset', () => {
+        delete process.env.RESEARCH_CONTAINER_ENV
+        expect(researchContainerEnv()).toEqual([])
+    })
+
+    it('forwards set names once, in order, skipping blanks, unset names and TRUSTED_OUTPUT_ENDPOINT', () => {
+        process.env.RESEARCH_CONTAINER_ENV =
+            ' MSSQL_HOST,, NOT_SET_ANYWHERE ,TRUSTED_OUTPUT_ENDPOINT,MSSQL_DATABASE,MSSQL_HOST'
+        process.env.MSSQL_HOST = 'sql.example'
+        process.env.MSSQL_DATABASE = 'ceds_dw'
+        process.env.TRUSTED_OUTPUT_ENDPOINT = 'https://stale-toa'
+        delete process.env.NOT_SET_ANYWHERE
+
+        expect(researchContainerEnv()).toEqual([
+            { name: 'MSSQL_HOST', value: 'sql.example' },
+            { name: 'MSSQL_DATABASE', value: 'ceds_dw' },
+        ])
     })
 })

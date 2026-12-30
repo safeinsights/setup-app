@@ -1,6 +1,6 @@
 import { dockerApiCall } from './api'
 import { CONTAINER_TYPES, DockerApiContainersResponse, DockerApiResponse } from './types'
-import { errorMessage, sanitize } from './utils'
+import { errorMessage, researchContainerEnv, sanitize } from './utils'
 
 async function pullContainer(imageLocation: string): Promise<DockerApiResponse> {
     const path = `images/create?fromImage=${imageLocation}`
@@ -24,20 +24,11 @@ function createContainerObject(
     const name = `research-container-${jobId}`
     studyTitle = sanitize(studyTitle.toLowerCase())
     console.log(`Creating Docker container job: ${name}`)
-    // Research container env: always the TOA endpoint, plus any setup-app env vars named in
-    // RESEARCH_CONTAINER_ENV (comma-separated), the Docker-mode counterpart of the BQ_* forwarding
-    // in kube.ts. Unset names are skipped so a stale list cannot inject empty values.
-    const env = [`TRUSTED_OUTPUT_ENDPOINT=${toaEndpointWithjobId}`]
-    const forwarded = (process.env.RESEARCH_CONTAINER_ENV ?? '')
-        .split(',')
-        .map((envName) => envName.trim())
-        .filter(Boolean)
-    for (const envName of forwarded) {
-        const value = process.env[envName]
-        if (value) {
-            env.push(`${envName}=${value}`)
-        }
-    }
+    // Research container env: always the TOA endpoint, plus any setup-app env vars named in RESEARCH_CONTAINER_ENV.
+    const env = [
+        `TRUSTED_OUTPUT_ENDPOINT=${toaEndpointWithjobId}`,
+        ...researchContainerEnv().map(({ name, value }) => `${name}=${value}`),
+    ]
     const container: {
         Image: string
         Labels: { [key: string]: string }

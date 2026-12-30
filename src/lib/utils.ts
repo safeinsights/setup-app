@@ -50,6 +50,20 @@ export const toManagementAppTagValue = (baseUrl: string, memberId: string): stri
     return `${baseUrl.replace(/\/+$/, '')}=${memberId}`.replace(/[^\w +=.:/@-]/g, '_')
 }
 
+// Setup-app env vars named in RESEARCH_CONTAINER_ENV (comma-separated), to copy into each research container.
+// Unset names are skipped so a stale list cannot inject empty values. TRUSTED_OUTPUT_ENDPOINT is never
+// forwarded: setup-app sets it per job, and a copy of its own value would point every job at the same one.
+export const researchContainerEnv = (): Array<{ name: string; value: string }> => {
+    const names = (process.env.RESEARCH_CONTAINER_ENV ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .filter((name) => name && name !== 'TRUSTED_OUTPUT_ENDPOINT')
+    return [...new Set(names)].flatMap((name) => {
+        const value = process.env[name]
+        return value ? [{ name, value }] : []
+    })
+}
+
 // returns given value with type certainty, or errors if value is null or undefined
 export const ensureValueWithError = <T>(value: T | null | undefined, message?: string): T => {
     if (value === null || value === undefined) {

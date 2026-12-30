@@ -175,6 +175,52 @@ describe('Get Service Account items', () => {
         expect(job.spec).not.toHaveProperty('activeDeadlineSeconds')
     })
 
+    it('createKubernetesJob: forwards RESEARCH_CONTAINER_ENV after the built-in env, never overriding it', () => {
+        process.env.BQ_PROJECT = 'my-project'
+        process.env.RESEARCH_CONTAINER_ENV = 'MSSQL_HOST,BQ_PROJECT,TRUSTED_OUTPUT_ENDPOINT'
+        process.env.MSSQL_HOST = 'sql.privatelink.example'
+        process.env.TRUSTED_OUTPUT_ENDPOINT = 'https://stale-toa'
+
+        const job = createKubernetesJob('my-image', '42', 'Study', 'https://toa/42')
+        const podSpec = job.spec.template.spec as { containers: Array<{ env: Array<{ name: string; value: string }> }> }
+
+        expect(podSpec.containers[0].env).toEqual([
+            { name: 'TRUSTED_OUTPUT_ENDPOINT', value: 'https://toa/42' },
+            { name: 'BQ_PROJECT', value: 'my-project' },
+            { name: 'MSSQL_HOST', value: 'sql.privatelink.example' },
+        ])
+    })
+
+    it('createKubernetesJob: loads env from RESEARCH_CONTAINER_SECRET through envFrom', () => {
+        process.env.RESEARCH_CONTAINER_SECRET = 'research-db'
+
+        const job = createKubernetesJob('my-image', '42', 'Study', 'https://toa/42')
+        const container = (job.spec.template.spec as { containers: Array<Record<string, unknown>> }).containers[0]
+
+        expect(container.envFrom).toEqual([{ secretRef: { name: 'research-db' } }])
+        expect(container.env).toEqual([{ name: 'TRUSTED_OUTPUT_ENDPOINT', value: 'https://toa/42' }])
+    })
+
+    it('createKubernetesJob: has no envFrom without RESEARCH_CONTAINER_SECRET', () => {
+        const job = createKubernetesJob('my-image', '42', 'Study', 'https://toa/42')
+        const container = (job.spec.template.spec as { containers: Array<Record<string, unknown>> }).containers[0]
+
+        expect(container).not.toHaveProperty('envFrom')
+    })
+
+    it.each(['research-db', 'enclave.research-db', 'a'])('getResearchJobConfig: accepts secret name %s', (value) => {
+        process.env.RESEARCH_CONTAINER_SECRET = value
+        expect(getResearchJobConfig()).toEqual({ envSecret: value })
+    })
+
+    it.each(['Research-DB', 'research_db', '-research', 'research-', 'a..b', 'x'.repeat(254)])(
+        'getResearchJobConfig: rejects secret name %s',
+        (value) => {
+            process.env.RESEARCH_CONTAINER_SECRET = value
+            expect(() => getResearchJobConfig()).toThrow('RESEARCH_CONTAINER_SECRET must be a Kubernetes object name')
+        },
+    )
+
     it('getResearchJobConfig: returns nothing when unset', () => {
         expect(getResearchJobConfig()).toEqual({})
     })
