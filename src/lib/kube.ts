@@ -2,7 +2,7 @@ import fs from 'fs'
 import https from 'https'
 import tls from 'tls'
 import { CONTAINER_TYPES, KubernetesJob } from './types'
-import { sanitize } from './utils'
+import { researchContainerEnv, sanitize } from './utils'
 
 export const DEFAULT_SERVICE_ACCOUNT_PATH = '/var/run/secrets/kubernetes.io/serviceaccount'
 
@@ -36,11 +36,16 @@ function initHTTPSTrustStore(): void {
 type ResearchJobConfig = {
     resources?: Record<string, unknown>
     activeDeadlineSeconds?: number
+    envSecret?: string
 }
 
-// Optional research Job sizing from RESEARCH_CONTAINER_RESOURCES (JSON of a Kubernetes container
-// `resources` block) and RESEARCH_CONTAINER_TIMEOUT_SECONDS. Throws on malformed values; poll.ts calls
-// this at startup so a bad config fails the deploy instead of every study.
+// A Kubernetes object name (RFC 1123 subdomain).
+const SECRET_NAME = /^(?=.{1,253}$)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/
+
+// Optional research Job settings: sizing from RESEARCH_CONTAINER_RESOURCES (JSON of a Kubernetes container
+// `resources` block) and RESEARCH_CONTAINER_TIMEOUT_SECONDS, and RESEARCH_CONTAINER_SECRET, a Secret in the
+// namespace whose keys become the research container's env. Throws on malformed values; poll.ts calls this at
+// startup so a bad config fails the deploy instead of every study.
 function getResearchJobConfig(): ResearchJobConfig {
     const config: ResearchJobConfig = {}
 
@@ -66,6 +71,14 @@ function getResearchJobConfig(): ResearchJobConfig {
         config.activeDeadlineSeconds = parseInt(timeout)
     }
 
+    const envSecret = process.env.RESEARCH_CONTAINER_SECRET
+    if (envSecret) {
+        if (!SECRET_NAME.test(envSecret)) {
+            throw new Error('RESEARCH_CONTAINER_SECRET must be a Kubernetes object name')
+        }
+        config.envSecret = envSecret
+    }
+
     return config
 }
 
@@ -75,8 +88,8 @@ function createKubernetesJob(imageLocation: string, jobId: string, studyTitle: s
     console.log(`Creating Kubernetes job: ${name}`)
 
     // Research container env: always the TOA endpoint, plus BigQuery config (GCP / Workload
-    // Identity) when setup-app was given it. Unset vars are omitted so non-GCP deployments
-    // produce an identical Job spec.
+    // Identity) when setup-app was given it, plus any setup-app env vars named in RESEARCH_CONTAINER_ENV.
+    // Unset vars are omitted so deployments that use none of them produce an identical Job spec.
     const containerEnv: Array<{ name: string; value: string }> = [
         { name: 'TRUSTED_OUTPUT_ENDPOINT', value: toaEndpointWithJobId },
     ]
@@ -86,8 +99,13 @@ function createKubernetesJob(imageLocation: string, jobId: string, studyTitle: s
             containerEnv.push({ name: envName, value })
         }
     }
+    for (const forwarded of researchContainerEnv()) {
+        if (!containerEnv.some(({ name }) => name === forwarded.name)) {
+            containerEnv.push(forwarded)
+        }
+    }
 
-    const { resources, activeDeadlineSeconds } = getResearchJobConfig()
+    const { resources, activeDeadlineSeconds, envSecret } = getResearchJobConfig()
 
     const podSpec: Record<string, unknown> = {
         containers: [
@@ -96,6 +114,9 @@ function createKubernetesJob(imageLocation: string, jobId: string, studyTitle: s
                 image: imageLocation,
                 ports: [],
                 env: containerEnv,
+                // Credentials come from a Secret the kubelet reads, so they never appear in the Job spec or
+                // pass through setup-app. Entries in `env` win over the Secret's keys of the same name.
+                ...(envSecret && { envFrom: [{ secretRef: { name: envSecret } }] }),
                 ...(resources && { resources }),
             },
         ],
